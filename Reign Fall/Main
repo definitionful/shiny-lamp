@@ -1,0 +1,232 @@
+local env = getgenv()
+
+if env.AegisHub then
+	pcall(env.AegisHub.Unload)
+	env.AegisHub = nil
+end
+
+local REPOSITORY = "https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/"
+local Library = loadstring(game:HttpGet(REPOSITORY .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(REPOSITORY .. "addons/ThemeManager.lua"))()
+local SaveManager = loadstring(game:HttpGet(REPOSITORY .. "addons/SaveManager.lua"))()
+
+local ESP_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/ESP.lua"
+local ESP = loadstring(game:HttpGet(ESP_URL))()
+
+local HUB_NAME = "Aegis Hub"
+local HUB_FOLDER = "AegisHub"
+
+local Config = ESP.Config
+local Unloaded = false
+local Session = {}
+
+local function shutdown()
+	if Unloaded then
+		return
+	end
+	Unloaded = true
+
+	pcall(ESP.Unload)
+
+	if env.AegisHub == Session then
+		env.AegisHub = nil
+	end
+end
+
+Session.Unload = function()
+	shutdown()
+	pcall(function()
+		Library:Unload()
+	end)
+end
+
+env.AegisHub = Session
+
+Library:OnUnload(function()
+	shutdown()
+	Library.Unloaded = true
+end)
+
+local Window = Library:CreateWindow({
+	Title = HUB_NAME,
+	Center = true,
+	AutoShow = true,
+	TabPadding = 8,
+	MenuFadeTime = 0.2,
+})
+
+local Tabs = {
+	Visuals = Window:AddTab("Visuals"),
+	Settings = Window:AddTab("Settings"),
+}
+
+local MainGroup = Tabs.Visuals:AddLeftGroupbox("Main")
+
+MainGroup:AddToggle("ESPEnabled", {
+	Text = "Enable ESP",
+	Default = false,
+	Tooltip = "Master switch for every ESP feature",
+})
+
+MainGroup:AddSlider("ESPMaxDistance", {
+	Text = "Max distance",
+	Default = 2000,
+	Min = 100,
+	Max = 5000,
+	Rounding = 0,
+	Suffix = " studs",
+	Tooltip = "Targets farther away than this are not drawn",
+})
+
+local TargetsGroup = Tabs.Visuals:AddLeftGroupbox("Targets")
+
+TargetsGroup:AddToggle("ESPTargetNPCs", {
+	Text = "Enemies and bosses",
+	Default = false,
+	Tooltip = "Tracks every enemy and boss NPC",
+})
+
+TargetsGroup:AddToggle("ESPTargetPresents", {
+	Text = "Presents",
+	Default = false,
+	Tooltip = "Tracks interactive Christmas presents",
+})
+
+TargetsGroup:AddToggle("ESPTargetMedkits", {
+	Text = "Medkits",
+	Default = false,
+	Tooltip = "Tracks medkit pickups",
+})
+
+TargetsGroup:AddToggle("ESPTargetAmmo", {
+	Text = "Ammo",
+	Default = false,
+	Tooltip = "Tracks ammo pickups",
+})
+
+local ElementsGroup = Tabs.Visuals:AddRightGroupbox("Elements")
+
+ElementsGroup:AddToggle("ESPBox", {
+	Text = "Box",
+	Default = false,
+	Tooltip = "Draws a bounding box around each target",
+})
+
+local BoxDepbox = ElementsGroup:AddDependencyBox()
+
+BoxDepbox:AddToggle("ESPBoxOutline", {
+	Text = "Box outline",
+	Default = false,
+	Tooltip = "Adds a dark outline to the box for better readability",
+})
+
+ElementsGroup:AddToggle("ESPName", {
+	Text = "Name",
+	Default = false,
+	Tooltip = "Shows the name of each target above its box",
+})
+
+ElementsGroup:AddToggle("ESPDistance", {
+	Text = "Distance",
+	Default = false,
+	Tooltip = "Shows how far each target is from you below its box",
+})
+
+ElementsGroup:AddToggle("ESPHealthBar", {
+	Text = "Health bar",
+	Default = false,
+	Tooltip = "Shows a health bar on the left side of enemies",
+})
+
+ElementsGroup:AddToggle("ESPArmorBar", {
+	Text = "Armor bar",
+	Default = false,
+	Tooltip = "Shows an armor bar on the right side of enemies that have armor",
+})
+
+local TracerGroup = Tabs.Visuals:AddRightGroupbox("Tracers")
+
+TracerGroup:AddToggle("ESPTracers", {
+	Text = "Tracers",
+	Default = false,
+	Tooltip = "Draws a line from a screen anchor to each target",
+})
+
+local TracerDepbox = TracerGroup:AddDependencyBox()
+
+TracerDepbox:AddDropdown("ESPTracerOrigin", {
+	Text = "Tracer origin",
+	Values = { "Bottom", "Center", "Mouse" },
+	Default = 1,
+	Multi = false,
+	Tooltip = "Where on the screen tracers start from",
+})
+
+BoxDepbox:SetupDependencies({
+	{ Toggles.ESPBox, true },
+})
+
+TracerDepbox:SetupDependencies({
+	{ Toggles.ESPTracers, true },
+})
+
+local function bindToggle(index, container, key)
+	container[key] = Toggles[index].Value
+	Toggles[index]:OnChanged(function()
+		container[key] = Toggles[index].Value
+	end)
+end
+
+local function bindOption(index, container, key)
+	container[key] = Options[index].Value
+	Options[index]:OnChanged(function()
+		container[key] = Options[index].Value
+	end)
+end
+
+bindToggle("ESPEnabled", Config, "Enabled")
+bindToggle("ESPBox", Config, "Box")
+bindToggle("ESPBoxOutline", Config, "BoxOutline")
+bindToggle("ESPName", Config, "Name")
+bindToggle("ESPDistance", Config, "Distance")
+bindToggle("ESPHealthBar", Config, "HealthBar")
+bindToggle("ESPArmorBar", Config, "ArmorBar")
+bindToggle("ESPTracers", Config, "Tracers")
+bindToggle("ESPTargetNPCs", Config.Categories, "NPCs")
+bindToggle("ESPTargetPresents", Config.Categories, "Presents")
+bindToggle("ESPTargetMedkits", Config.Categories, "Medkits")
+bindToggle("ESPTargetAmmo", Config.Categories, "Ammo")
+bindOption("ESPMaxDistance", Config, "MaxDistance")
+bindOption("ESPTracerOrigin", Config, "TracerOrigin")
+
+local MenuGroup = Tabs.Settings:AddLeftGroupbox("Menu")
+
+MenuGroup:AddButton({
+	Text = "Unload",
+	Func = function()
+		Session.Unload()
+	end,
+	DoubleClick = true,
+	Tooltip = "Double click to remove the menu and all ESP drawings",
+})
+
+MenuGroup:AddLabel("Menu bind"):AddKeyPicker("MenuKeybind", {
+	Default = "End",
+	NoUI = true,
+	Text = "Menu keybind",
+})
+
+Library.ToggleKeybind = Options.MenuKeybind
+
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+SaveManager:IgnoreThemeSettings()
+SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+ThemeManager:SetFolder(HUB_FOLDER)
+SaveManager:SetFolder(HUB_FOLDER .. "/Configs")
+SaveManager:BuildConfigSection(Tabs.Settings)
+ThemeManager:ApplyToTab(Tabs.Settings)
+
+ESP.Start()
+
+SaveManager:LoadAutoloadConfig()

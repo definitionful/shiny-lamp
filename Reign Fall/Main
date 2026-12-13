@@ -50,12 +50,74 @@ Library:OnUnload(function()
 	Library.Unloaded = true
 end)
 
-local function addToggle(container, index, text, tooltip)
-	container:AddToggle(index, {
+local function bind(control, settings, key)
+	settings[key] = control.Value
+	control:OnChanged(function()
+		settings[key] = control.Value
+	end)
+end
+
+local function addToggle(container, index, text, tooltip, settings, key)
+	local toggle = container:AddToggle(index, {
 		Text = text,
-		Default = false,
+		Default = settings[key],
 		Tooltip = tooltip,
 	})
+	bind(toggle, settings, key)
+	return toggle
+end
+
+local function addColor(toggle, index, title, settings, key)
+	toggle:AddColorPicker(index, {
+		Default = settings[key],
+		Title = title,
+	})
+	bind(Options[index], settings, key)
+end
+
+local function addDistanceSlider(container, index, settings)
+	local slider = container:AddSlider(index, {
+		Text = "Max distance",
+		Default = settings.MaxDistance,
+		Min = 100,
+		Max = 5000,
+		Rounding = 0,
+		Suffix = " studs",
+		Tooltip = "Targets farther away than this are not drawn",
+	})
+	bind(slider, settings, "MaxDistance")
+end
+
+local function addBox(container, prefix, settings)
+	local box = addToggle(container, prefix .. "Box", "Box", "Draws a bounding box around each target", settings, "Box")
+
+	local depbox = container:AddDependencyBox()
+	local outline = addToggle(depbox, prefix .. "BoxOutline", "Box outline", "Adds an outline to the box for better readability", settings, "BoxOutline")
+	addColor(outline, prefix .. "BoxOutlineColor", "Box outline color", settings, "BoxOutlineColor")
+	depbox:SetupDependencies({
+		{ box, true },
+	})
+
+	return box
+end
+
+local function addTracers(container, prefix, settings)
+	local tracers = addToggle(container, prefix .. "Tracers", "Tracers", "Draws a line from a screen anchor to each target", settings, "Tracers")
+
+	local depbox = container:AddDependencyBox()
+	local origin = depbox:AddDropdown(prefix .. "TracerOrigin", {
+		Text = "Tracer origin",
+		Values = { "Bottom", "Center", "Mouse" },
+		Default = settings.TracerOrigin,
+		Multi = false,
+		Tooltip = "Where on the screen tracers start from",
+	})
+	bind(Options[prefix .. "TracerOrigin"], settings, "TracerOrigin")
+	depbox:SetupDependencies({
+		{ tracers, true },
+	})
+
+	return tracers
 end
 
 local Window = Library:CreateWindow({
@@ -73,98 +135,56 @@ local Tabs = {
 
 local MainGroup = Tabs.Visuals:AddLeftGroupbox("Main")
 
-addToggle(MainGroup, "ESPEnabled", "Enable ESP", "Master switch for every ESP feature")
+addToggle(MainGroup, "ESPEnabled", "Enable ESP", "Master switch for every ESP feature", Config, "Enabled")
 
-MainGroup:AddSlider("ESPMaxDistance", {
-	Text = "Max distance",
-	Default = 2000,
-	Min = 100,
-	Max = 5000,
-	Rounding = 0,
-	Suffix = " studs",
-	Tooltip = "Targets farther away than this are not drawn",
-})
+local NPCSettings = Config.NPCs
+local NPCGroup = Tabs.Visuals:AddLeftGroupbox("Enemies and bosses")
 
-local TargetsGroup = Tabs.Visuals:AddLeftGroupbox("Targets")
+addToggle(NPCGroup, "NPCEnabled", "Enable", "Tracks every enemy and boss", NPCSettings, "Enabled")
 
-addToggle(TargetsGroup, "ESPTargetNPCs", "Enemies and bosses", "Tracks every enemy and boss NPC")
-addToggle(TargetsGroup, "ESPTargetPresents", "Presents", "Tracks interactive Christmas presents")
-addToggle(TargetsGroup, "ESPTargetMedkits", "Medkits", "Tracks medkit pickups")
-addToggle(TargetsGroup, "ESPTargetAmmo", "Ammo", "Tracks ammo pickups")
+local npcBox = addBox(NPCGroup, "NPC", NPCSettings)
+addColor(npcBox, "NPCBoxColor", "Box color", NPCSettings, "BoxColor")
 
-local ElementsGroup = Tabs.Visuals:AddRightGroupbox("Elements")
+local npcName = addToggle(NPCGroup, "NPCName", "Name", "Shows the name above each box", NPCSettings, "Name")
+addColor(npcName, "NPCNameColor", "Name color", NPCSettings, "NameColor")
 
-addToggle(ElementsGroup, "ESPBox", "Box", "Draws a bounding box around each target")
+local npcDistance = addToggle(NPCGroup, "NPCDistance", "Distance", "Shows the distance below each box", NPCSettings, "Distance")
+addColor(npcDistance, "NPCDistanceColor", "Distance color", NPCSettings, "DistanceColor")
 
-local BoxDepbox = ElementsGroup:AddDependencyBox()
+local npcHealth = addToggle(NPCGroup, "NPCHealthBar", "Health bar", "Shows health on the left side. Pickers set the full and low health colors", NPCSettings, "HealthBar")
+addColor(npcHealth, "NPCHealthColor", "Full health color", NPCSettings, "HealthColor")
+addColor(npcHealth, "NPCHealthLowColor", "Low health color", NPCSettings, "HealthLowColor")
 
-addToggle(BoxDepbox, "ESPBoxOutline", "Box outline", "Adds a dark outline to the box for better readability")
-addToggle(ElementsGroup, "ESPName", "Name", "Shows the name of each target above its box")
-addToggle(ElementsGroup, "ESPDistance", "Distance", "Shows how far each target is from you below its box")
-addToggle(ElementsGroup, "ESPHealthBar", "Health bar", "Shows a health bar on the left side of enemies")
-addToggle(ElementsGroup, "ESPArmorBar", "Armor bar", "Shows an armor bar on the right side of enemies that have armor")
+local npcArmor = addToggle(NPCGroup, "NPCArmorBar", "Armor bar", "Shows armor on the right side of targets that have it", NPCSettings, "ArmorBar")
+addColor(npcArmor, "NPCArmorColor", "Armor color", NPCSettings, "ArmorColor")
 
-local TracerGroup = Tabs.Visuals:AddRightGroupbox("Tracers")
+local npcTracers = addTracers(NPCGroup, "NPC", NPCSettings)
+addColor(npcTracers, "NPCTracerColor", "Tracer color", NPCSettings, "TracerColor")
 
-addToggle(TracerGroup, "ESPTracers", "Tracers", "Draws a line from a screen anchor to each target")
+addDistanceSlider(NPCGroup, "NPCMaxDistance", NPCSettings)
 
-local TracerDepbox = TracerGroup:AddDependencyBox()
+local ItemSettings = Config.Items
+local ItemTargetsGroup = Tabs.Visuals:AddRightGroupbox("Item targets")
 
-TracerDepbox:AddDropdown("ESPTracerOrigin", {
-	Text = "Tracer origin",
-	Values = { "Bottom", "Center", "Mouse" },
-	Default = 1,
-	Multi = false,
-	Tooltip = "Where on the screen tracers start from",
-})
-
-BoxDepbox:SetupDependencies({
-	{ Toggles.ESPBox, true },
-})
-
-TracerDepbox:SetupDependencies({
-	{ Toggles.ESPTracers, true },
-})
-
-local TOGGLE_BINDINGS = {
-	{ "ESPEnabled", Config, "Enabled" },
-	{ "ESPBox", Config, "Box" },
-	{ "ESPBoxOutline", Config, "BoxOutline" },
-	{ "ESPName", Config, "Name" },
-	{ "ESPDistance", Config, "Distance" },
-	{ "ESPHealthBar", Config, "HealthBar" },
-	{ "ESPArmorBar", Config, "ArmorBar" },
-	{ "ESPTracers", Config, "Tracers" },
-	{ "ESPTargetNPCs", Config.Categories, "NPCs" },
-	{ "ESPTargetPresents", Config.Categories, "Presents" },
-	{ "ESPTargetMedkits", Config.Categories, "Medkits" },
-	{ "ESPTargetAmmo", Config.Categories, "Ammo" },
+local ITEM_TOGGLES = {
+	{ Key = "Presents", Text = "Presents", Tooltip = "Tracks interactive Christmas presents" },
+	{ Key = "Medkits", Text = "Medkits", Tooltip = "Tracks medkit pickups" },
+	{ Key = "Ammo", Text = "Ammo", Tooltip = "Tracks ammo pickups" },
 }
 
-local OPTION_BINDINGS = {
-	{ "ESPMaxDistance", Config, "MaxDistance" },
-	{ "ESPTracerOrigin", Config, "TracerOrigin" },
-}
-
-for _, binding in TOGGLE_BINDINGS do
-	local index, container, key = table.unpack(binding)
-	local toggle = Toggles[index]
-
-	container[key] = toggle.Value
-	toggle:OnChanged(function()
-		container[key] = toggle.Value
-	end)
+for _, item in ITEM_TOGGLES do
+	local settings = ItemSettings.Types[item.Key]
+	local toggle = addToggle(ItemTargetsGroup, "Item" .. item.Key, item.Text, item.Tooltip, settings, "Enabled")
+	addColor(toggle, "Item" .. item.Key .. "Color", item.Text .. " color", settings, "Color")
 end
 
-for _, binding in OPTION_BINDINGS do
-	local index, container, key = table.unpack(binding)
-	local option = Options[index]
+local ItemGroup = Tabs.Visuals:AddRightGroupbox("Item elements")
 
-	container[key] = option.Value
-	option:OnChanged(function()
-		container[key] = option.Value
-	end)
-end
+addBox(ItemGroup, "Item", ItemSettings)
+addToggle(ItemGroup, "ItemName", "Name", "Shows the name above each box", ItemSettings, "Name")
+addToggle(ItemGroup, "ItemDistance", "Distance", "Shows the distance below each box", ItemSettings, "Distance")
+addTracers(ItemGroup, "Item", ItemSettings)
+addDistanceSlider(ItemGroup, "ItemMaxDistance", ItemSettings)
 
 local MenuGroup = Tabs.Settings:AddLeftGroupbox("Menu")
 

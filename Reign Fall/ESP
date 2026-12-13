@@ -1,0 +1,681 @@
+local env = getgenv()
+
+if env.AegisESP then
+	pcall(env.AegisESP.Unload)
+	env.AegisESP = nil
+end
+
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+
+local RENDER_BINDING = "AegisESPRender"
+local RENDER_PRIORITY = Enum.RenderPriority.Camera.Value + 1
+local SCAN_INTERVAL = 0.5
+local GEOMETRY_INTERVAL = 2
+local DISTANCE_HYSTERESIS = 1.1
+local MIN_BOX_HEIGHT = 4
+local TEXT_SIZE = 13
+local FONT = 2
+local NAME_OFFSET = 18
+local DISTANCE_OFFSET = 3
+local HEALTH_BAR_OFFSET = 5
+local ARMOR_BAR_OFFSET = 4
+local BAR_BACKGROUND_WIDTH = 3
+local BAR_FILL_WIDTH = 1
+
+local NPC_CONTAINERS = {
+	{ "Game", "Current", "Spawned", "NPCs", "enemies" },
+	{ "Game", "Current", "Spawned", "NPCs", "bosses" },
+}
+
+local ITEM_CONTAINER = { "Game", "Current", "Spawned", "GameObjects" }
+
+local ITEM_DEFINITIONS = {
+	interactive_present_xmas = { Category = "Presents", Label = "Present" },
+	pickup_medkit = { Category = "Medkits", Label = "Medkit" },
+	pickup_ammo = { Category = "Ammo", Label = "Ammo" },
+}
+
+local ASPECT_RATIO = {
+	NPCs = 0.5,
+	Presents = 1,
+	Medkits = 1,
+	Ammo = 1,
+}
+
+local COLORS = {
+	Box = Color3.fromRGB(255, 255, 255),
+	BoxOutline = Color3.fromRGB(0, 0, 0),
+	Text = Color3.fromRGB(255, 255, 255),
+	TextOutline = Color3.fromRGB(0, 0, 0),
+	BarBackground = Color3.fromRGB(20, 20, 20),
+	Health = Color3.fromRGB(0, 255, 0),
+	Armor = Color3.fromRGB(60, 140, 255),
+	Tracer = Color3.fromRGB(255, 255, 255),
+}
+
+local function squareSpec(zIndex, color, thickness, filled)
+	return {
+		Class = "Square",
+		Properties = {
+			Visible = false,
+			ZIndex = zIndex,
+			Color = color,
+			Thickness = thickness,
+			Filled = filled,
+		},
+	}
+end
+
+local function textSpec(size)
+	return {
+		Class = "Text",
+		Properties = {
+			Visible = false,
+			ZIndex = 3,
+			Color = COLORS.Text,
+			Size = size,
+			Center = true,
+			Outline = true,
+			OutlineColor = COLORS.TextOutline,
+			Font = FONT,
+		},
+	}
+end
+
+local SLOT_SPECS = {
+	BoxOutline = squareSpec(1, COLORS.BoxOutline, 3, false),
+	Box = squareSpec(2, COLORS.Box, 1, false),
+	Name = textSpec(TEXT_SIZE),
+	Distance = textSpec(TEXT_SIZE - 1),
+	HealthBarBackground = squareSpec(1, COLORS.BarBackground, 1, true),
+	HealthBar = squareSpec(2, COLORS.Health, 1, true),
+	ArmorBarBackground = squareSpec(1, COLORS.BarBackground, 1, true),
+	ArmorBar = squareSpec(2, COLORS.Armor, 1, true),
+	Tracer = {
+		Class = "Line",
+		Properties = {
+			Visible = false,
+			ZIndex = 1,
+			Color = COLORS.Tracer,
+			Thickness = 1,
+		},
+	},
+}
+
+local Config = {
+	Enabled = false,
+	MaxDistance = 2000,
+	Box = false,
+	BoxOutline = false,
+	Name = false,
+	Distance = false,
+	HealthBar = false,
+	ArmorBar = false,
+	Tracers = false,
+	TracerOrigin = "Bottom",
+	Categories = {
+		NPCs = false,
+		Presents = false,
+		Medkits = false,
+		Ammo = false,
+	},
+}
+
+local PATH_ROOTS = { Workspace, game }
+
+local Registry = {}
+local Pool = {}
+local AllNodes = {}
+local ContainerCache = {}
+local Camera = Workspace.CurrentCamera
+local CameraConnection
+local Started = false
+local Unloaded = false
+
+for slot in SLOT_SPECS do
+	Pool[slot] = {}
+end
+
+local DistanceLabels = setmetatable({}, {
+	__index = function(labels, meters)
+		local label = string.format("[%dm]", meters)
+		labels[meters] = label
+		return label
+	end,
+})
+
+local function assign(node, property, value)
+	local cache = node.Cache
+	if cache[property] ~= value then
+		cache[property] = value
+		node.Object[property] = value
+	end
+end
+
+local function createNode(slot)
+	local spec = SLOT_SPECS[slot]
+	local object = Drawing.new(spec.Class)
+	local cache = {}
+
+	for property, value in spec.Properties do
+		object[property] = value
+		cache[property] = value
+	end
+
+	local node = { Slot = slot, Object = object, Cache = cache }
+	table.insert(AllNodes, node)
+	return node
+end
+
+local function acquire(slot)
+	local pool = Pool[slot]
+	local count = #pool
+
+	if count == 0 then
+		return createNode(slot)
+	end
+
+	local node = pool[count]
+	pool[count] = nil
+	return node
+end
+
+local function release(node)
+	assign(node, "Visible", false)
+	table.insert(Pool[node.Slot], node)
+end
+
+local function register(target, root, category, label)
+	local entry = {
+		Target = target,
+		Root = root,
+		IsModel = target:IsA("Model"),
+		Category = category,
+		Label = label,
+		Aspect = ASPECT_RATIO[category],
+		Height = 0,
+		Offset = Vector3.zero,
+		GeometryTime = 0,
+		Health = false,
+		Armor = false,
+		HealthFraction = -1,
+		HealthColor = COLORS.Health,
+		Shown = false,
+		Nodes = {},
+	}
+	Registry[target] = entry
+	return entry
+end
+
+local function unregister(target)
+	local entry = Registry[target]
+	if not entry then
+		return
+	end
+
+	for _, node in entry.Nodes do
+		release(node)
+	end
+
+	Registry[target] = nil
+end
+
+local function findPath(path)
+	for _, root in PATH_ROOTS do
+		local current = root
+
+		for _, name in path do
+			current = current:FindFirstChild(name)
+			if not current then
+				break
+			end
+		end
+
+		if current then
+			return current
+		end
+	end
+
+	return nil
+end
+
+local function resolveContainer(path)
+	local cached = ContainerCache[path]
+	if cached and cached:IsDescendantOf(game) then
+		return cached
+	end
+
+	local container = findPath(path)
+	ContainerCache[path] = container or nil
+	return container
+end
+
+local function resolveRoot(target)
+	if target:IsA("BasePart") then
+		return target
+	end
+
+	return target.PrimaryPart
+		or target:FindFirstChild("HumanoidRootPart")
+		or target:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function resolveStat(entry, name)
+	local stat = entry[name]
+	if stat and stat.Value.Parent then
+		return
+	end
+
+	entry[name] = false
+
+	local humanoid = entry.Target:FindFirstChild("Humanoid")
+	local values = humanoid and humanoid:FindFirstChild("Values")
+	local value = values and values:FindFirstChild(name)
+
+	if value and value:IsA("ValueBase") then
+		local limit = values:FindFirstChild("Max" .. name)
+		entry[name] = {
+			Value = value,
+			Limit = limit and limit:IsA("ValueBase") and limit or false,
+			Peak = 0,
+		}
+	end
+end
+
+local function refreshGeometry(entry, now)
+	if not entry.IsModel then
+		entry.Height = entry.Target.Size.Y
+		return
+	end
+
+	if now - entry.GeometryTime < GEOMETRY_INTERVAL then
+		return
+	end
+
+	entry.GeometryTime = now
+
+	local boundsCFrame, boundsSize = entry.Target:GetBoundingBox()
+	entry.Height = boundsSize.Y
+	entry.Offset = Vector3.new(0, boundsCFrame.Position.Y - entry.Root.Position.Y, 0)
+end
+
+local function track(active, target, category, label, cameraPosition, now)
+	local entry = Registry[target]
+	local root = entry and entry.Root
+
+	if not root or not root.Parent then
+		root = resolveRoot(target)
+	end
+
+	if not root then
+		return
+	end
+
+	local limit = Config.MaxDistance
+	if entry then
+		limit *= DISTANCE_HYSTERESIS
+	end
+
+	if (root.Position - cameraPosition).Magnitude > limit then
+		return
+	end
+
+	if not entry then
+		entry = register(target, root, category, label)
+	end
+
+	entry.Root = root
+	active[target] = true
+
+	refreshGeometry(entry, now)
+
+	if category == "NPCs" then
+		resolveStat(entry, "Health")
+		resolveStat(entry, "Armor")
+	end
+end
+
+local function collectNPCs(active, cameraPosition, now)
+	if not Config.Categories.NPCs then
+		return
+	end
+
+	for _, path in NPC_CONTAINERS do
+		local container = resolveContainer(path)
+
+		if container then
+			for _, child in container:GetChildren() do
+				if child:IsA("Model") then
+					track(active, child, "NPCs", child.Name, cameraPosition, now)
+				end
+			end
+		end
+	end
+end
+
+local function collectItems(active, cameraPosition, now)
+	local container = resolveContainer(ITEM_CONTAINER)
+	if not container then
+		return
+	end
+
+	for _, child in container:GetChildren() do
+		local definition = ITEM_DEFINITIONS[child.Name]
+
+		if definition and Config.Categories[definition.Category] then
+			if child:IsA("Model") or child:IsA("BasePart") then
+				track(active, child, definition.Category, definition.Label, cameraPosition, now)
+			else
+				for _, nested in child:GetChildren() do
+					if nested:IsA("Model") or nested:IsA("BasePart") then
+						track(active, nested, definition.Category, definition.Label, cameraPosition, now)
+					end
+				end
+			end
+		end
+	end
+end
+
+local function scan()
+	local active = {}
+
+	if Config.Enabled and Camera then
+		local cameraPosition = Camera.CFrame.Position
+		local now = os.clock()
+
+		collectNPCs(active, cameraPosition, now)
+		collectItems(active, cameraPosition, now)
+	end
+
+	for target in Registry do
+		if not active[target] or not target:IsDescendantOf(game) then
+			unregister(target)
+		end
+	end
+end
+
+local function show(entry, slot)
+	local node = entry.Nodes[slot]
+
+	if not node then
+		node = acquire(slot)
+		entry.Nodes[slot] = node
+	end
+
+	assign(node, "Visible", true)
+	return node
+end
+
+local function conceal(entry, slot)
+	local node = entry.Nodes[slot]
+
+	if node then
+		assign(node, "Visible", false)
+	end
+end
+
+local function hideEntry(entry)
+	if not entry.Shown then
+		return
+	end
+
+	entry.Shown = false
+
+	for _, node in entry.Nodes do
+		assign(node, "Visible", false)
+	end
+end
+
+local function readStat(stat)
+	if not stat then
+		return nil, nil
+	end
+
+	local current = tonumber(stat.Value.Value)
+	if not current then
+		return nil, nil
+	end
+
+	if current > stat.Peak then
+		stat.Peak = current
+	end
+
+	local limit = stat.Limit and tonumber(stat.Limit.Value) or stat.Peak
+	return current, limit
+end
+
+local function getTracerOrigin(viewport)
+	if Config.TracerOrigin == "Center" then
+		return Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+	elseif Config.TracerOrigin == "Mouse" then
+		return UserInputService:GetMouseLocation()
+	end
+
+	return Vector2.new(viewport.X * 0.5, viewport.Y)
+end
+
+local function drawBox(entry, left, top, width, height)
+	if not Config.Box then
+		conceal(entry, "Box")
+		conceal(entry, "BoxOutline")
+		return
+	end
+
+	local position = Vector2.new(left, top)
+	local size = Vector2.new(width, height)
+
+	local box = show(entry, "Box")
+	assign(box, "Position", position)
+	assign(box, "Size", size)
+
+	if Config.BoxOutline then
+		local outline = show(entry, "BoxOutline")
+		assign(outline, "Position", position)
+		assign(outline, "Size", size)
+	else
+		conceal(entry, "BoxOutline")
+	end
+end
+
+local function drawName(entry, centerX, top)
+	if not Config.Name then
+		conceal(entry, "Name")
+		return
+	end
+
+	local node = show(entry, "Name")
+	assign(node, "Text", entry.Label)
+	assign(node, "Position", Vector2.new(centerX, top - NAME_OFFSET))
+end
+
+local function drawDistance(entry, distance, centerX, bottom)
+	if not Config.Distance then
+		conceal(entry, "Distance")
+		return
+	end
+
+	local node = show(entry, "Distance")
+	assign(node, "Text", DistanceLabels[math.floor(distance)])
+	assign(node, "Position", Vector2.new(centerX, bottom + DISTANCE_OFFSET))
+end
+
+local function drawBar(entry, backgroundSlot, fillSlot, x, top, height, fraction, color)
+	local fillHeight = math.round(height * fraction)
+
+	local background = show(entry, backgroundSlot)
+	assign(background, "Position", Vector2.new(x - 1, top))
+	assign(background, "Size", Vector2.new(BAR_BACKGROUND_WIDTH, height))
+
+	local fill = show(entry, fillSlot)
+	assign(fill, "Position", Vector2.new(x, top + height - fillHeight))
+	assign(fill, "Size", Vector2.new(BAR_FILL_WIDTH, fillHeight))
+	assign(fill, "Color", color)
+end
+
+local function drawHealth(entry, current, maximum, left, top, height)
+	if not (Config.HealthBar and current and maximum and maximum > 0) then
+		conceal(entry, "HealthBarBackground")
+		conceal(entry, "HealthBar")
+		return
+	end
+
+	local fraction = math.clamp(current / maximum, 0, 1)
+
+	if entry.HealthFraction ~= fraction then
+		entry.HealthFraction = fraction
+		entry.HealthColor = Color3.new(1 - fraction, fraction, 0)
+	end
+
+	drawBar(entry, "HealthBarBackground", "HealthBar", left - HEALTH_BAR_OFFSET, top, height, fraction, entry.HealthColor)
+end
+
+local function drawArmor(entry, current, maximum, right, top, height)
+	if not (current and maximum and maximum > 0) then
+		conceal(entry, "ArmorBarBackground")
+		conceal(entry, "ArmorBar")
+		return
+	end
+
+	local fraction = math.clamp(current / maximum, 0, 1)
+	drawBar(entry, "ArmorBarBackground", "ArmorBar", right + ARMOR_BAR_OFFSET, top, height, fraction, COLORS.Armor)
+end
+
+local function drawTracer(entry, origin, x, y)
+	if not origin then
+		conceal(entry, "Tracer")
+		return
+	end
+
+	local node = show(entry, "Tracer")
+	assign(node, "From", origin)
+	assign(node, "To", Vector2.new(x, y))
+end
+
+local function render()
+	local camera = Camera
+
+	if not camera or not Config.Enabled then
+		for _, entry in Registry do
+			hideEntry(entry)
+		end
+		return
+	end
+
+	local categories = Config.Categories
+	local maxDistance = Config.MaxDistance
+	local cameraPosition = camera.CFrame.Position
+	local viewport = camera.ViewportSize
+	local scale = viewport.Y / (2 * math.tan(math.rad(camera.FieldOfView) * 0.5))
+	local tracerOrigin = Config.Tracers and getTracerOrigin(viewport) or nil
+
+	for _, entry in Registry do
+		local root = entry.Root
+
+		if not categories[entry.Category] or not root.Parent then
+			hideEntry(entry)
+			continue
+		end
+
+		local health, healthLimit = readStat(entry.Health)
+		if health and health <= 0 then
+			hideEntry(entry)
+			continue
+		end
+
+		local position = root.Position + entry.Offset
+		local distance = (position - cameraPosition).Magnitude
+
+		if distance > maxDistance then
+			hideEntry(entry)
+			continue
+		end
+
+		local point, onScreen = camera:WorldToViewportPoint(position)
+		if not onScreen then
+			hideEntry(entry)
+			continue
+		end
+
+		local height = math.max(math.round(entry.Height * scale / point.Z), MIN_BOX_HEIGHT)
+		local width = math.round(height * entry.Aspect)
+		local centerX = math.round(point.X)
+		local left = centerX - math.round(width * 0.5)
+		local top = math.round(point.Y - height * 0.5)
+
+		local armor, armorLimit
+		if Config.ArmorBar then
+			armor, armorLimit = readStat(entry.Armor)
+		end
+
+		drawBox(entry, left, top, width, height)
+		drawName(entry, centerX, top)
+		drawDistance(entry, distance, centerX, top + height)
+		drawHealth(entry, health, healthLimit, left, top, height)
+		drawArmor(entry, armor, armorLimit, left + width, top, height)
+		drawTracer(entry, tracerOrigin, centerX, math.round(point.Y))
+
+		entry.Shown = true
+	end
+end
+
+local ESP = {
+	Config = Config,
+}
+
+function ESP.Start()
+	if Started or Unloaded then
+		return
+	end
+
+	Started = true
+	Camera = Workspace.CurrentCamera
+
+	CameraConnection = Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		Camera = Workspace.CurrentCamera
+	end)
+
+	RunService:BindToRenderStep(RENDER_BINDING, RENDER_PRIORITY, render)
+
+	task.spawn(function()
+		while not Unloaded do
+			pcall(scan)
+			task.wait(SCAN_INTERVAL)
+		end
+	end)
+end
+
+function ESP.Unload()
+	if Unloaded then
+		return
+	end
+
+	Unloaded = true
+
+	pcall(function()
+		RunService:UnbindFromRenderStep(RENDER_BINDING)
+	end)
+
+	if CameraConnection then
+		CameraConnection:Disconnect()
+		CameraConnection = nil
+	end
+
+	for _, node in AllNodes do
+		pcall(function()
+			node.Object:Remove()
+		end)
+	end
+
+	table.clear(AllNodes)
+	table.clear(Registry)
+
+	if env.AegisESP == ESP then
+		env.AegisESP = nil
+	end
+end
+
+env.AegisESP = ESP
+
+return ESP

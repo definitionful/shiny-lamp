@@ -9,6 +9,7 @@ local LIBRARY_URL = "https://raw.githubusercontent.com/violin-suzutsuki/LinoriaL
 local ESP_URL = "https://raw.githubusercontent.com/definitionful/shiny-lamp/refs/heads/main/Reign%20Fall/ESP"
 local HUB_NAME = "Aegis Hub"
 local HUB_FOLDER = "AegisHub"
+local STATS_INTERVAL = 0.5
 
 local function fetch(url)
 	return loadstring(game:HttpGet(url))()
@@ -19,6 +20,7 @@ local ThemeManager = fetch(LIBRARY_URL .. "addons/ThemeManager.lua")
 local SaveManager = fetch(LIBRARY_URL .. "addons/SaveManager.lua")
 local ESP = fetch(ESP_URL)
 
+local Options = Library.Options or env.Options
 local Config = ESP.Config
 local Session = {}
 local Unloaded = false
@@ -75,17 +77,45 @@ local function addColor(toggle, index, title, settings, key)
 	bind(Options[index], settings, key)
 end
 
-local function addDistanceSlider(container, index, settings)
+local function addSlider(container, index, text, tooltip, settings, key, min, max, rounding, suffix)
 	local slider = container:AddSlider(index, {
-		Text = "Max distance",
-		Default = settings.MaxDistance,
-		Min = 100,
-		Max = 5000,
-		Rounding = 0,
-		Suffix = " studs",
-		Tooltip = "Targets farther away than this are not drawn",
+		Text = text,
+		Default = settings[key],
+		Min = min,
+		Max = max,
+		Rounding = rounding,
+		Suffix = suffix or "",
+		Tooltip = tooltip,
 	})
-	bind(slider, settings, "MaxDistance")
+	bind(slider, settings, key)
+	return slider
+end
+
+local function addDropdown(container, index, text, tooltip, values, settings, key)
+	local dropdown = container:AddDropdown(index, {
+		Text = text,
+		Values = values,
+		Default = settings[key],
+		Multi = false,
+		Tooltip = tooltip,
+	})
+	bind(Options[index], settings, key)
+	return dropdown
+end
+
+local function addDistanceSlider(container, index, settings)
+	return addSlider(
+		container,
+		index,
+		"Max distance",
+		"Targets farther away than this are not drawn",
+		settings,
+		"MaxDistance",
+		100,
+		5000,
+		0,
+		" studs"
+	)
 end
 
 local function addBox(container, prefix, settings)
@@ -94,6 +124,8 @@ local function addBox(container, prefix, settings)
 	local depbox = container:AddDependencyBox()
 	local outline = addToggle(depbox, prefix .. "BoxOutline", "Box outline", "Adds an outline to the box for better readability", settings, "BoxOutline")
 	addColor(outline, prefix .. "BoxOutlineColor", "Box outline color", settings, "BoxOutlineColor")
+	addToggle(depbox, prefix .. "BoxFill", "Box fill", "Fills the inside of each box with its color", settings, "BoxFill")
+	addSlider(depbox, prefix .. "BoxFillOpacity", "Fill opacity", "How visible the box fill is", settings, "BoxFillOpacity", 0.05, 1, 2)
 	depbox:SetupDependencies({
 		{ box, true },
 	})
@@ -105,14 +137,7 @@ local function addTracers(container, prefix, settings)
 	local tracers = addToggle(container, prefix .. "Tracers", "Tracers", "Draws a line from a screen anchor to each target", settings, "Tracers")
 
 	local depbox = container:AddDependencyBox()
-	local origin = depbox:AddDropdown(prefix .. "TracerOrigin", {
-		Text = "Tracer origin",
-		Values = { "Bottom", "Center", "Mouse" },
-		Default = settings.TracerOrigin,
-		Multi = false,
-		Tooltip = "Where on the screen tracers start from",
-	})
-	bind(Options[prefix .. "TracerOrigin"], settings, "TracerOrigin")
+	addDropdown(depbox, prefix .. "TracerOrigin", "Tracer origin", "Where on the screen tracers start from", { "Bottom", "Center", "Mouse" }, settings, "TracerOrigin")
 	depbox:SetupDependencies({
 		{ tracers, true },
 	})
@@ -135,7 +160,19 @@ local Tabs = {
 
 local MainGroup = Tabs.Visuals:AddLeftGroupbox("Main")
 
-addToggle(MainGroup, "ESPEnabled", "Enable ESP", "Master switch for every ESP feature", Config, "Enabled")
+local master = addToggle(MainGroup, "ESPEnabled", "Enable ESP", "Master switch for every ESP feature", Config, "Enabled")
+master:AddKeyPicker("ESPKeybind", {
+	Default = "None",
+	SyncToggleState = true,
+	Mode = "Toggle",
+	Text = "ESP",
+})
+
+local StatsLabel = MainGroup:AddLabel("Tracked: 0 | Drawn: 0")
+
+addSlider(MainGroup, "ESPRefreshRate", "Render rate", "Caps how often ESP redraws. 240 redraws every frame", Config, "RefreshRate", 30, 240, 0, " fps")
+addSlider(MainGroup, "ESPTextSize", "Text size", "Size of names, distances and health text", Config, "TextSize", 10, 20, 0, " px")
+addDropdown(MainGroup, "ESPFont", "Text font", "Font used for every ESP label", ESP.Fonts, Config, "Font")
 
 local NPCSettings = Config.NPCs
 local NPCGroup = Tabs.Visuals:AddLeftGroupbox("Enemies and bosses")
@@ -155,8 +192,22 @@ local npcHealth = addToggle(NPCGroup, "NPCHealthBar", "Health bar", "Shows healt
 addColor(npcHealth, "NPCHealthColor", "Full health color", NPCSettings, "HealthColor")
 addColor(npcHealth, "NPCHealthLowColor", "Low health color", NPCSettings, "HealthLowColor")
 
+addToggle(NPCGroup, "NPCHealthText", "Health text", "Shows current and maximum health below each box", NPCSettings, "HealthText")
+
 local npcArmor = addToggle(NPCGroup, "NPCArmorBar", "Armor bar", "Shows armor on the right side of targets that have it", NPCSettings, "ArmorBar")
 addColor(npcArmor, "NPCArmorColor", "Armor color", NPCSettings, "ArmorColor")
+
+local npcHighlight = addToggle(NPCGroup, "NPCHighlightNearest", "Highlight nearest", "Gives the closest target a distinct box color", NPCSettings, "HighlightNearest")
+addColor(npcHighlight, "NPCHighlightColor", "Highlight color", NPCSettings, "HighlightColor")
+
+local npcArrows = addToggle(NPCGroup, "NPCArrows", "Off-screen arrows", "Shows an arrow pointing toward targets outside your view", NPCSettings, "Arrows")
+addColor(npcArrows, "NPCArrowColor", "Arrow color", NPCSettings, "ArrowColor")
+
+local arrowDepbox = NPCGroup:AddDependencyBox()
+addSlider(arrowDepbox, "NPCArrowRadius", "Arrow radius", "Distance of the arrows from the screen center", NPCSettings, "ArrowRadius", 50, 400, 0, " px")
+arrowDepbox:SetupDependencies({
+	{ npcArrows, true },
+})
 
 local npcTracers = addTracers(NPCGroup, "NPC", NPCSettings)
 addColor(npcTracers, "NPCTracerColor", "Tracer color", NPCSettings, "TracerColor")
@@ -166,16 +217,10 @@ addDistanceSlider(NPCGroup, "NPCMaxDistance", NPCSettings)
 local ItemSettings = Config.Items
 local ItemTargetsGroup = Tabs.Visuals:AddRightGroupbox("Item targets")
 
-local ITEM_TOGGLES = {
-	{ Key = "Presents", Text = "Presents", Tooltip = "Tracks interactive Christmas presents" },
-	{ Key = "Medkits", Text = "Medkits", Tooltip = "Tracks medkit pickups" },
-	{ Key = "Ammo", Text = "Ammo", Tooltip = "Tracks ammo pickups" },
-}
-
-for _, item in ITEM_TOGGLES do
-	local settings = ItemSettings.Types[item.Key]
-	local toggle = addToggle(ItemTargetsGroup, "Item" .. item.Key, item.Text, item.Tooltip, settings, "Enabled")
-	addColor(toggle, "Item" .. item.Key .. "Color", item.Text .. " color", settings, "Color")
+for _, definition in ESP.ItemDefinitions do
+	local settings = ItemSettings.Types[definition.Key]
+	local toggle = addToggle(ItemTargetsGroup, "Item" .. definition.Key, definition.Text, definition.Tooltip, settings, "Enabled")
+	addColor(toggle, "Item" .. definition.Key .. "Color", definition.Text .. " color", settings, "Color")
 end
 
 local ItemGroup = Tabs.Visuals:AddRightGroupbox("Item elements")
@@ -213,5 +258,14 @@ SaveManager:BuildConfigSection(Tabs.Settings)
 ThemeManager:ApplyToTab(Tabs.Settings)
 
 ESP.Start()
+
+task.spawn(function()
+	while not Unloaded do
+		if Library.Toggled then
+			StatsLabel:SetText(string.format("Tracked: %d | Drawn: %d", ESP.GetStats()))
+		end
+		task.wait(STATS_INTERVAL)
+	end
+end)
 
 SaveManager:LoadAutoloadConfig()

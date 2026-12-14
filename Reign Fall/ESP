@@ -13,16 +13,22 @@ local RENDER_BINDING = "AegisESPRender"
 local RENDER_PRIORITY = Enum.RenderPriority.Camera.Value + 1
 local SCAN_INTERVAL = 0.5
 local GEOMETRY_INTERVAL = 2
+local STAT_RETRY_INTERVAL = 2
 local DISTANCE_HYSTERESIS = 1.1
+local UNCAPPED_RATE = 240
 local MIN_BOX_HEIGHT = 4
-local TEXT_SIZE = 13
-local FONT = 2
-local NAME_OFFSET = 18
+local MIN_BOX_WIDTH = 2
+local NAME_GAP = 5
 local DISTANCE_OFFSET = 3
 local HEALTH_BAR_OFFSET = 5
 local ARMOR_BAR_OFFSET = 4
 local BAR_BACKGROUND_WIDTH = 3
 local BAR_FILL_WIDTH = 1
+local ARROW_SIZE = 14
+local DEFAULT_TEXT_SIZE = 13
+
+local FONT_NAMES = { "UI", "System", "Plex", "Monospace" }
+local FONT_IDS = { UI = 0, System = 1, Plex = 2, Monospace = 3 }
 
 local NPC_CONTAINERS = {
 	{ "Game", "Current", "Spawned", "NPCs", "enemies" },
@@ -32,21 +38,47 @@ local NPC_CONTAINERS = {
 local ITEM_CONTAINER = { "Game", "Current", "Spawned", "GameObjects" }
 
 local ITEM_DEFINITIONS = {
-	interactive_present_xmas = { Category = "Presents", Label = "Present" },
-	pickup_medkit = { Category = "Medkits", Label = "Medkit" },
-	pickup_ammo = { Category = "Ammo", Label = "Ammo" },
+	{
+		Object = "interactive_present_xmas",
+		Key = "Presents",
+		Text = "Presents",
+		Label = "Present",
+		Tooltip = "Tracks interactive Christmas presents",
+		Color = Color3.fromRGB(255, 200, 60),
+	},
+	{
+		Object = "pickup_medkit",
+		Key = "Medkits",
+		Text = "Medkits",
+		Label = "Medkit",
+		Tooltip = "Tracks medkit pickups",
+		Color = Color3.fromRGB(80, 255, 140),
+	},
+	{
+		Object = "pickup_ammo",
+		Key = "Ammo",
+		Text = "Ammo",
+		Label = "Ammo",
+		Tooltip = "Tracks ammo pickups",
+		Color = Color3.fromRGB(80, 200, 255),
+	},
 }
+
+local ITEM_BY_OBJECT = {}
+
+for _, definition in ITEM_DEFINITIONS do
+	ITEM_BY_OBJECT[definition.Object] = definition
+end
 
 local ASPECT_RATIO = {
 	NPCs = 0.5,
-	Items = 1,
 }
 
 local BLACK = Color3.fromRGB(0, 0, 0)
 local WHITE = Color3.fromRGB(255, 255, 255)
 local BAR_BACKGROUND = Color3.fromRGB(20, 20, 20)
 
-local function squareSpec(zIndex, color, thickness, filled)
+local function squareSpec(zIndex, color, thickness, filled, transparency)
 	return {
 		Class = "Square",
 		Properties = {
@@ -55,6 +87,7 @@ local function squareSpec(zIndex, color, thickness, filled)
 			Color = color,
 			Thickness = thickness,
 			Filled = filled,
+			Transparency = transparency or 1,
 		},
 	}
 end
@@ -70,16 +103,18 @@ local function textSpec(size)
 			Center = true,
 			Outline = true,
 			OutlineColor = BLACK,
-			Font = FONT,
+			Font = FONT_IDS.Plex,
 		},
 	}
 end
 
 local SLOT_SPECS = {
+	BoxFill = squareSpec(0, WHITE, 1, true, 0.2),
 	BoxOutline = squareSpec(1, BLACK, 3, false),
 	Box = squareSpec(2, WHITE, 1, false),
-	Name = textSpec(TEXT_SIZE),
-	Distance = textSpec(TEXT_SIZE - 1),
+	Name = textSpec(DEFAULT_TEXT_SIZE),
+	Distance = textSpec(DEFAULT_TEXT_SIZE - 1),
+	HealthText = textSpec(DEFAULT_TEXT_SIZE - 1),
 	HealthBarBackground = squareSpec(1, BAR_BACKGROUND, 1, true),
 	HealthBar = squareSpec(2, WHITE, 1, true),
 	ArmorBarBackground = squareSpec(1, BAR_BACKGROUND, 1, true),
@@ -93,21 +128,40 @@ local SLOT_SPECS = {
 			Thickness = 1,
 		},
 	},
+	Arrow = {
+		Class = "Triangle",
+		Properties = {
+			Visible = false,
+			ZIndex = 2,
+			Color = WHITE,
+			Thickness = 1,
+			Filled = true,
+		},
+	},
 }
 
 local Config = {
 	Enabled = false,
+	RefreshRate = UNCAPPED_RATE,
+	TextSize = DEFAULT_TEXT_SIZE,
+	Font = "Plex",
 	NPCs = {
 		Enabled = false,
 		MaxDistance = 2000,
 		Box = false,
 		BoxOutline = false,
+		BoxFill = false,
+		BoxFillOpacity = 0.2,
 		Name = false,
 		Distance = false,
 		HealthBar = false,
+		HealthText = false,
 		ArmorBar = false,
 		Tracers = false,
 		TracerOrigin = "Bottom",
+		HighlightNearest = false,
+		Arrows = false,
+		ArrowRadius = 200,
 		BoxColor = Color3.fromRGB(255, 80, 80),
 		BoxOutlineColor = BLACK,
 		NameColor = WHITE,
@@ -116,23 +170,30 @@ local Config = {
 		HealthLowColor = Color3.fromRGB(255, 0, 0),
 		ArmorColor = Color3.fromRGB(60, 140, 255),
 		TracerColor = Color3.fromRGB(255, 80, 80),
+		HighlightColor = Color3.fromRGB(255, 255, 0),
+		ArrowColor = Color3.fromRGB(255, 80, 80),
 	},
 	Items = {
 		MaxDistance = 2000,
 		Box = false,
 		BoxOutline = false,
+		BoxFill = false,
+		BoxFillOpacity = 0.2,
 		Name = false,
 		Distance = false,
 		Tracers = false,
 		TracerOrigin = "Bottom",
 		BoxOutlineColor = BLACK,
-		Types = {
-			Presents = { Enabled = false, Color = Color3.fromRGB(255, 200, 60) },
-			Medkits = { Enabled = false, Color = Color3.fromRGB(80, 255, 140) },
-			Ammo = { Enabled = false, Color = Color3.fromRGB(80, 200, 255) },
-		},
+		Types = {},
 	},
 }
+
+for _, definition in ITEM_DEFINITIONS do
+	Config.Items.Types[definition.Key] = {
+		Enabled = false,
+		Color = definition.Color,
+	}
+end
 
 local PATH_ROOTS = { Workspace, game }
 
@@ -140,8 +201,14 @@ local Registry = {}
 local Pool = {}
 local AllNodes = {}
 local ContainerCache = {}
+local Origins = {}
 local Camera = Workspace.CurrentCamera
 local CameraConnection
+local NearestNPC
+local ScanId = 0
+local TrackedCount = 0
+local DrawnCount = 0
+local Elapsed = 0
 local Started = false
 local Unloaded = false
 
@@ -190,23 +257,36 @@ local function release(node)
 end
 
 local function register(target, root, group, category, label)
+	local settings = Config[group]
+	local isNPC = group == "NPCs"
+
 	local entry = {
 		Target = target,
 		Root = root,
 		IsModel = target:IsA("Model"),
+		IsNPC = isNPC,
 		Group = group,
-		Category = category,
+		Settings = settings,
+		Item = if isNPC then nil else settings.Types[category],
 		Label = label,
 		Aspect = ASPECT_RATIO[group],
+		Width = 0,
 		Height = 0,
 		Offset = Vector3.zero,
-		GeometryTime = 0,
+		GeometryTime = -math.huge,
+		StatTime = -math.huge,
+		Seen = 0,
 		Health = false,
 		Armor = false,
+		HealthCurrent = -1,
+		HealthMaximum = -1,
+		HealthLabel = "",
 		Shown = false,
 		Nodes = {},
 	}
+
 	Registry[target] = entry
+	TrackedCount += 1
 	return entry
 end
 
@@ -220,7 +300,12 @@ local function unregister(target)
 		release(node)
 	end
 
+	if NearestNPC == entry then
+		NearestNPC = nil
+	end
+
 	Registry[target] = nil
+	TrackedCount -= 1
 end
 
 local function findPath(path)
@@ -263,31 +348,77 @@ local function resolveRoot(target)
 		or target:FindFirstChildWhichIsA("BasePart", true)
 end
 
-local function resolveStat(entry, name)
-	local stat = entry[name]
-	if stat and stat.Value.Parent then
-		return
-	end
-
-	entry[name] = false
-
-	local humanoid = entry.Target:FindFirstChild("Humanoid")
-	local values = humanoid and humanoid:FindFirstChild("Values")
+local function findStat(humanoid, name)
+	local values = humanoid:FindFirstChild("Values")
 	local value = values and values:FindFirstChild(name)
 
 	if value and value:IsA("ValueBase") then
 		local limit = values:FindFirstChild("Max" .. name)
-		entry[name] = {
-			Value = value,
-			Limit = limit and limit:IsA("ValueBase") and limit or false,
+		local hasLimit = limit and limit:IsA("ValueBase")
+
+		return {
+			Source = value,
+			Property = "Value",
+			Limit = hasLimit and limit or false,
+			LimitProperty = "Value",
 			Peak = 0,
 		}
+	end
+
+	if name == "Health" and humanoid:IsA("Humanoid") then
+		return {
+			Source = humanoid,
+			Property = "Health",
+			Limit = humanoid,
+			LimitProperty = "MaxHealth",
+			Peak = 0,
+		}
+	end
+
+	return false
+end
+
+local function refreshStats(entry, now)
+	local health = entry.Health
+	local armor = entry.Armor
+
+	if health and not health.Source.Parent then
+		health = false
+		entry.Health = false
+	end
+
+	if armor and not armor.Source.Parent then
+		armor = false
+		entry.Armor = false
+	end
+
+	if (health and armor) or now - entry.StatTime < STAT_RETRY_INTERVAL then
+		return
+	end
+
+	entry.StatTime = now
+
+	local humanoid = entry.Target:FindFirstChild("Humanoid")
+	if not humanoid then
+		return
+	end
+
+	if not health then
+		entry.Health = findStat(humanoid, "Health")
+	end
+
+	if not armor then
+		entry.Armor = findStat(humanoid, "Armor")
 	end
 end
 
 local function refreshGeometry(entry, now)
+	local target = entry.Target
+
 	if not entry.IsModel then
-		entry.Height = entry.Target.Size.Y
+		local size = target.Size
+		entry.Height = size.Y
+		entry.Width = math.max(size.X, size.Z)
 		return
 	end
 
@@ -297,12 +428,13 @@ local function refreshGeometry(entry, now)
 
 	entry.GeometryTime = now
 
-	local boundsCFrame, boundsSize = entry.Target:GetBoundingBox()
+	local boundsCFrame, boundsSize = target:GetBoundingBox()
 	entry.Height = boundsSize.Y
+	entry.Width = math.max(boundsSize.X, boundsSize.Z)
 	entry.Offset = Vector3.new(0, boundsCFrame.Position.Y - entry.Root.Position.Y, 0)
 end
 
-local function track(active, target, group, category, label, cameraPosition, now)
+local function track(target, group, category, label, cameraPosition, now)
 	local entry = Registry[target]
 	local root = entry and entry.Root
 
@@ -328,17 +460,16 @@ local function track(active, target, group, category, label, cameraPosition, now
 	end
 
 	entry.Root = root
-	active[target] = true
+	entry.Seen = ScanId
 
 	refreshGeometry(entry, now)
 
-	if group == "NPCs" then
-		resolveStat(entry, "Health")
-		resolveStat(entry, "Armor")
+	if entry.IsNPC then
+		refreshStats(entry, now)
 	end
 end
 
-local function collectNPCs(active, cameraPosition, now)
+local function collectNPCs(cameraPosition, now)
 	if not Config.NPCs.Enabled then
 		return
 	end
@@ -349,29 +480,36 @@ local function collectNPCs(active, cameraPosition, now)
 		if container then
 			for _, child in container:GetChildren() do
 				if child:IsA("Model") then
-					track(active, child, "NPCs", "NPCs", child.Name, cameraPosition, now)
+					track(child, "NPCs", "NPCs", child.Name, cameraPosition, now)
 				end
 			end
 		end
 	end
 end
 
-local function collectItems(active, cameraPosition, now)
+local function trackItem(target, definition, cameraPosition, now)
+	if target:IsA("Model") or target:IsA("BasePart") then
+		track(target, "Items", definition.Key, definition.Label, cameraPosition, now)
+	end
+end
+
+local function collectItems(cameraPosition, now)
 	local container = resolveContainer(ITEM_CONTAINER)
 	if not container then
 		return
 	end
 
+	local types = Config.Items.Types
+
 	for _, child in container:GetChildren() do
-		local definition = ITEM_DEFINITIONS[child.Name]
+		local definition = ITEM_BY_OBJECT[child.Name]
 
-		if definition and Config.Items.Types[definition.Category].Enabled then
-			local isTarget = child:IsA("Model") or child:IsA("BasePart")
-			local targets = isTarget and { child } or child:GetChildren()
-
-			for _, target in targets do
-				if target:IsA("Model") or target:IsA("BasePart") then
-					track(active, target, "Items", definition.Category, definition.Label, cameraPosition, now)
+		if definition and types[definition.Key].Enabled then
+			if child:IsA("Model") or child:IsA("BasePart") then
+				trackItem(child, definition, cameraPosition, now)
+			else
+				for _, nested in child:GetChildren() do
+					trackItem(nested, definition, cameraPosition, now)
 				end
 			end
 		end
@@ -379,18 +517,18 @@ local function collectItems(active, cameraPosition, now)
 end
 
 local function scan()
-	local active = {}
+	ScanId += 1
 
 	if Config.Enabled and Camera then
 		local cameraPosition = Camera.CFrame.Position
 		local now = os.clock()
 
-		collectNPCs(active, cameraPosition, now)
-		collectItems(active, cameraPosition, now)
+		collectNPCs(cameraPosition, now)
+		collectItems(cameraPosition, now)
 	end
 
-	for target in Registry do
-		if not active[target] or not target:IsDescendantOf(game) then
+	for target, entry in Registry do
+		if entry.Seen ~= ScanId or not target:IsDescendantOf(game) then
 			unregister(target)
 		end
 	end
@@ -417,15 +555,17 @@ local function conceal(entry, slot)
 	end
 end
 
-local function hideEntry(entry)
+local function hideEntry(entry, keep)
 	if not entry.Shown then
 		return
 	end
 
 	entry.Shown = false
 
-	for _, node in entry.Nodes do
-		assign(node, "Visible", false)
+	for slot, node in entry.Nodes do
+		if slot ~= keep then
+			assign(node, "Visible", false)
+		end
 	end
 end
 
@@ -434,7 +574,7 @@ local function readStat(stat)
 		return nil, nil
 	end
 
-	local current = tonumber(stat.Value.Value)
+	local current = tonumber(stat.Source[stat.Property])
 	if not current then
 		return nil, nil
 	end
@@ -443,7 +583,7 @@ local function readStat(stat)
 		stat.Peak = current
 	end
 
-	local limit = stat.Limit and tonumber(stat.Limit.Value) or stat.Peak
+	local limit = stat.Limit and tonumber(stat.Limit[stat.LimitProperty]) or stat.Peak
 	return current, limit
 end
 
@@ -452,30 +592,22 @@ local function getTracerOrigin(settings, viewport)
 		return nil
 	end
 
-	if settings.TracerOrigin == "Center" then
-		return Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
-	elseif settings.TracerOrigin == "Mouse" then
+	local origin = settings.TracerOrigin
+
+	if origin == "Center" then
+		return viewport * 0.5
+	elseif origin == "Mouse" then
 		return UserInputService:GetMouseLocation()
 	end
 
 	return Vector2.new(viewport.X * 0.5, viewport.Y)
 end
 
-local function resolveProfile(entry)
-	if entry.Group == "NPCs" then
-		local settings = Config.NPCs
-		return settings, settings.Enabled, settings.BoxColor, settings.NameColor, settings.DistanceColor, settings.TracerColor
-	end
-
-	local settings = Config.Items
-	local item = settings.Types[entry.Category]
-	return settings, item.Enabled, item.Color, item.Color, item.Color, item.Color
-end
-
 local function drawBox(entry, settings, color, left, top, width, height)
 	if not settings.Box then
 		conceal(entry, "Box")
 		conceal(entry, "BoxOutline")
+		conceal(entry, "BoxFill")
 		return
 	end
 
@@ -493,9 +625,18 @@ local function drawBox(entry, settings, color, left, top, width, height)
 	else
 		conceal(entry, "BoxOutline")
 	end
+
+	if settings.BoxFill then
+		local fill = show(entry, "BoxFill", color)
+		assign(fill, "Position", position)
+		assign(fill, "Size", size)
+		assign(fill, "Transparency", settings.BoxFillOpacity)
+	else
+		conceal(entry, "BoxFill")
+	end
 end
 
-local function drawText(entry, slot, enabled, color, text, x, y)
+local function drawText(entry, slot, enabled, color, text, x, y, size, font)
 	if not enabled then
 		conceal(entry, slot)
 		return
@@ -503,6 +644,8 @@ local function drawText(entry, slot, enabled, color, text, x, y)
 
 	local node = show(entry, slot, color)
 	assign(node, "Text", text)
+	assign(node, "Size", size)
+	assign(node, "Font", font)
 	assign(node, "Position", Vector2.new(x, y))
 end
 
@@ -529,6 +672,21 @@ local function drawHealth(entry, settings, current, maximum, left, top, height)
 	local color = settings.HealthLowColor:Lerp(settings.HealthColor, fraction)
 
 	drawBar(entry, "HealthBarBackground", "HealthBar", left - HEALTH_BAR_OFFSET, top, height, fraction, color)
+end
+
+local function drawHealthText(entry, settings, current, maximum, x, y, size, font)
+	if not (settings.HealthText and current and maximum and maximum > 0) then
+		conceal(entry, "HealthText")
+		return
+	end
+
+	if entry.HealthCurrent ~= current or entry.HealthMaximum ~= maximum then
+		entry.HealthCurrent = current
+		entry.HealthMaximum = maximum
+		entry.HealthLabel = string.format("%d/%d", math.floor(current + 0.5), math.floor(maximum + 0.5))
+	end
+
+	drawText(entry, "HealthText", true, WHITE, entry.HealthLabel, x, y, size, font)
 end
 
 local function drawArmor(entry, settings, right, top, height)
@@ -558,29 +716,75 @@ local function drawTracer(entry, color, origin, x, y)
 	assign(node, "To", Vector2.new(x, y))
 end
 
-local function render()
+local function drawArrow(entry, settings, cameraCFrame, position, viewport)
+	local relative = cameraCFrame:PointToObjectSpace(position)
+	local x, z = relative.X, relative.Z
+	local length = math.sqrt(x * x + z * z)
+
+	if length < 0.001 then
+		x, z, length = 0, -1, 1
+	end
+
+	local direction = Vector2.new(x / length, z / length)
+	local perpendicular = Vector2.new(-direction.Y, direction.X)
+	local radius = math.min(settings.ArrowRadius, math.min(viewport.X, viewport.Y) * 0.5 - ARROW_SIZE)
+	local tip = viewport * 0.5 + direction * radius
+	local base = tip - direction * ARROW_SIZE
+	local half = perpendicular * (ARROW_SIZE * 0.5)
+
+	local node = show(entry, "Arrow", settings.ArrowColor)
+	assign(node, "PointA", tip)
+	assign(node, "PointB", base + half)
+	assign(node, "PointC", base - half)
+
+	entry.Shown = true
+end
+
+local function render(deltaTime)
 	local camera = Camera
 
 	if not camera or not Config.Enabled then
 		for _, entry in Registry do
 			hideEntry(entry)
 		end
+
+		DrawnCount = 0
 		return
 	end
 
-	local cameraPosition = camera.CFrame.Position
+	local rate = Config.RefreshRate
+	if rate < UNCAPPED_RATE then
+		Elapsed += deltaTime
+
+		if Elapsed < 1 / rate then
+			return
+		end
+
+		Elapsed = 0
+	end
+
+	local cameraCFrame = camera.CFrame
+	local cameraPosition = cameraCFrame.Position
 	local viewport = camera.ViewportSize
 	local scale = viewport.Y / (2 * math.tan(math.rad(camera.FieldOfView) * 0.5))
-	local origins = {
-		NPCs = getTracerOrigin(Config.NPCs, viewport),
-		Items = getTracerOrigin(Config.Items, viewport),
-	}
+	local textSize = Config.TextSize
+	local detailSize = textSize - 1
+	local font = FONT_IDS[Config.Font] or FONT_IDS.Plex
+
+	Origins.NPCs = getTracerOrigin(Config.NPCs, viewport)
+	Origins.Items = getTracerOrigin(Config.Items, viewport)
+
+	local highlighted = NearestNPC
+	local nearest, nearestDistance = nil, math.huge
+	local drawn = 0
 
 	for _, entry in Registry do
 		local root = entry.Root
-		local settings, enabled, boxColor, nameColor, distanceColor, tracerColor = resolveProfile(entry)
+		local settings = entry.Settings
+		local isNPC = entry.IsNPC
+		local item = entry.Item
 
-		if not enabled or not root.Parent then
+		if not (if isNPC then settings.Enabled else item.Enabled) or not root.Parent then
 			hideEntry(entry)
 			continue
 		end
@@ -599,35 +803,91 @@ local function render()
 			continue
 		end
 
+		if isNPC and distance < nearestDistance then
+			nearest = entry
+			nearestDistance = distance
+		end
+
 		local point, onScreen = camera:WorldToViewportPoint(position)
+
 		if not onScreen then
-			hideEntry(entry)
+			if isNPC and settings.Arrows then
+				hideEntry(entry, "Arrow")
+				drawArrow(entry, settings, cameraCFrame, position, viewport)
+				drawn += 1
+			else
+				hideEntry(entry)
+			end
+
 			continue
 		end
 
-		local height = math.max(math.round(entry.Height * scale / point.Z), MIN_BOX_HEIGHT)
-		local width = math.round(height * entry.Aspect)
+		local boxColor, nameColor, distanceColor, tracerColor
+
+		if isNPC then
+			boxColor = settings.BoxColor
+			nameColor = settings.NameColor
+			distanceColor = settings.DistanceColor
+			tracerColor = settings.TracerColor
+
+			if settings.HighlightNearest and entry == highlighted then
+				boxColor = settings.HighlightColor
+			end
+
+			conceal(entry, "Arrow")
+		else
+			boxColor = item.Color
+			nameColor = boxColor
+			distanceColor = boxColor
+			tracerColor = boxColor
+		end
+
+		local depth = point.Z
+		local height = math.max(math.round(entry.Height * scale / depth), MIN_BOX_HEIGHT)
+		local aspect = entry.Aspect
+		local width = if aspect then math.round(height * aspect) else math.round(entry.Width * scale / depth)
+
+		if width < MIN_BOX_WIDTH then
+			width = MIN_BOX_WIDTH
+		end
+
 		local centerX = math.round(point.X)
 		local left = centerX - math.round(width * 0.5)
 		local top = math.round(point.Y - height * 0.5)
+		local lineY = top + height + DISTANCE_OFFSET
 
 		drawBox(entry, settings, boxColor, left, top, width, height)
-		drawText(entry, "Name", settings.Name, nameColor, entry.Label, centerX, top - NAME_OFFSET)
-		drawText(entry, "Distance", settings.Distance, distanceColor, DistanceLabels[math.floor(distance)], centerX, top + height + DISTANCE_OFFSET)
-		drawTracer(entry, tracerColor, origins[entry.Group], centerX, math.round(point.Y))
+		drawText(entry, "Name", settings.Name, nameColor, entry.Label, centerX, top - textSize - NAME_GAP, textSize, font)
+		drawText(entry, "Distance", settings.Distance, distanceColor, DistanceLabels[math.floor(distance)], centerX, lineY, detailSize, font)
+		drawTracer(entry, tracerColor, Origins[entry.Group], centerX, math.round(point.Y))
 
-		if entry.Group == "NPCs" then
+		if isNPC then
+			if settings.Distance then
+				lineY += textSize
+			end
+
 			drawHealth(entry, settings, health, healthLimit, left, top, height)
+			drawHealthText(entry, settings, health, healthLimit, centerX, lineY, detailSize, font)
 			drawArmor(entry, settings, left + width, top, height)
 		end
 
 		entry.Shown = true
+		drawn += 1
 	end
+
+	NearestNPC = nearest
+	DrawnCount = drawn
 end
 
 local ESP = {
 	Config = Config,
+	ItemDefinitions = ITEM_DEFINITIONS,
+	Fonts = FONT_NAMES,
 }
+
+function ESP.GetStats()
+	return TrackedCount, DrawnCount
+end
 
 function ESP.Start()
 	if Started or Unloaded then
@@ -675,6 +935,7 @@ function ESP.Unload()
 
 	table.clear(AllNodes)
 	table.clear(Registry)
+	table.clear(Pool)
 
 	if env.AegisESP == ESP then
 		env.AegisESP = nil

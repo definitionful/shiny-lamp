@@ -5,7 +5,7 @@ if env.AegisHub then
 	env.AegisHub = nil
 end
 
-local LIBRARY_URL = "https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/"
+local LIBRARY_URL = "https://raw.githubusercontent.com/definitionful/shiny-lamp/refs/heads/main/Library/Main"
 local ESP_URL = "https://raw.githubusercontent.com/definitionful/shiny-lamp/refs/heads/main/Reign%20Fall/ESP"
 local HUB_NAME = "Aegis Hub"
 local HUB_FOLDER = "AegisHub"
